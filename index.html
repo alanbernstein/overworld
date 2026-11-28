@@ -1994,9 +1994,13 @@ async function orsRequest(service, profile, body) {
   if (ors_key) headers['Authorization'] = ors_key;
   const resp = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
   if (!resp.ok) {
-    let msg = `HTTP ${resp.status}`;
-    try { const j = await resp.json(); msg = j.error?.message || j.error || msg; } catch {}
-    throw new Error(msg);
+    // Show what the server said: ORS/proxy errors are JSON, PHP or host errors are text/HTML
+    const text = await resp.text().catch(() => '');
+    console.error(`${service} ${resp.status} from ${url}:`, text);
+    let detail = '';
+    try { const j = JSON.parse(text); detail = j.error?.message || j.error || ''; }
+    catch { detail = text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120); }
+    throw new Error(`HTTP ${resp.status}${detail ? ': ' + detail : ' (empty reply)'}`);
   }
   return resp.json();
 }
