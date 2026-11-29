@@ -182,6 +182,10 @@
       line-height: 1.2;
     }
 
+    /* listed during a filter only because it's on */
+    .layer-item.filter-extra { opacity: 0.55; }
+    .layer-item.filter-extra label { font-style: italic; }
+
     .layer-item.unavailable {
       opacity: 0.45;
     }
@@ -466,6 +470,8 @@
     .popup-row button.on { outline: 2px solid #ea580c; }
 
     .leaflet-popup-content { margin: 10px 14px; }
+    /* destination and location popups: name, directions, radius, reach */
+    .action-popup { font-size: 11px; max-width: 190px; }
 
     .popup-name {
       font-weight: 600;
@@ -503,6 +509,33 @@
 
     .prop-val a { color: #2563eb; text-decoration: none; }
     .prop-val a:hover { text-decoration: underline; }
+
+    /* --- Phones and touch screens --- */
+    /* Phones: the panel becomes a bottom sheet, full width, at most ~half the screen */
+    @media (max-width: 600px) {
+      #panel {
+        top: auto; right: 0; left: 0; bottom: 0;
+        width: auto;
+        max-height: 48vh;
+        border-radius: 12px 12px 0 0;
+        padding-bottom: env(safe-area-inset-bottom);
+      }
+      #panel.collapsed { width: auto; }
+      /* keep the scale bar and attribution above the folded sheet */
+      .leaflet-bottom { bottom: 64px; }
+    }
+    /* iOS zooms the page when focusing an input with text under 16px */
+    @media (pointer: coarse) {
+      #search-input, #geocode-input, #geocode-submit { font-size: 16px; }
+      .layer-item { padding: 0 12px; min-height: 40px; }
+      .layer-item label { padding: 11px 0; font-size: 14px; }   /* whole row height is tappable */
+      .layer-item input[type="checkbox"] { width: 18px; height: 18px; }
+      .top-header, .category-header, .panel-section-header { min-height: 36px; }
+      #panel-header { min-height: 40px; }
+      .action-popup { font-size: 13px; max-width: none; }
+      .popup-row { gap: 5px; margin-top: 6px; white-space: nowrap; }
+      .popup-row button { font-size: 13px; min-height: 34px; min-width: 34px; padding: 4px 9px; }
+    }
   </style>
 </head>
 <body>
@@ -1869,6 +1902,7 @@ function applySearch(query) {
     document.querySelectorAll('.layer-item, .category, .top-section').forEach(el => {
       el.style.display = '';
     });
+    document.querySelectorAll('.filter-extra').forEach(el => el.classList.remove('filter-extra'));
     return;
   }
 
@@ -1879,9 +1913,12 @@ function applySearch(query) {
     for (const cat of sec.querySelectorAll('.category')) {
       let catVisible = false;
       for (const item of cat.querySelectorAll('.layer-item')) {
+        // layers that are on stay listed (dimmed if they don't match), so they can be turned off
         const matches = item.querySelector('label').textContent.toLowerCase().includes(q);
-        item.style.display = matches ? '' : 'none';
-        if (matches) catVisible = true;
+        const on = item.querySelector('input[type="checkbox"]').checked;
+        item.style.display = matches || on ? '' : 'none';
+        item.classList.toggle('filter-extra', on && !matches);
+        if (matches || on) catVisible = true;
       }
       cat.style.display = catVisible ? '' : 'none';
       if (catVisible) secVisible = true;
@@ -2099,19 +2136,16 @@ function setDestination(lat, lng, label) {
   if (reachAnchor !== 'user') clearReach();
 
   const popupEl = document.createElement('div');
-  popupEl.style.cssText = 'font-size:11px;max-width:190px';
+  popupEl.className = 'action-popup';
   const nameEl = document.createElement('div');
   nameEl.textContent = label;
   nameEl.style.marginBottom = '6px';
   const dirRow = document.createElement('div');
-  dirRow.style.cssText = 'display:flex;align-items:center;gap:4px';
-  const btnStyle = 'font-size:11px;padding:2px 7px;cursor:pointer;'
-    + 'font-family:inherit;background:#2563eb;color:white;border:none;border-radius:4px';
+  dirRow.className = 'popup-row';
   const modeBtns = [];
   for (const [label, profile] of TRAVEL_MODES) {
     const btn = document.createElement('button');
     btn.textContent = label;
-    btn.style.cssText = btnStyle;
     btn.onclick = () => {
       modeBtns.forEach(b => b.style.outline = '');
       btn.style.outline = `2px solid ${ROUTE_COLOR}`;
@@ -2125,7 +2159,6 @@ function setDestination(lat, lng, label) {
     const linkBtn = document.createElement('button');
     linkBtn.textContent = 'link*';
     linkBtn.title = 'Bike route from the Link light rail station nearest here';
-    linkBtn.style.cssText = btnStyle;
     linkBtn.onclick = () => {
       modeBtns.forEach(b => b.style.outline = '');
       linkBtn.style.outline = `2px solid ${ROUTE_COLOR}`;
@@ -2315,13 +2348,14 @@ function buildPanel() {
 }
 
 // Panel toggle
-document.getElementById('panel-header').onclick = (e) => {
-  if (e.target.id !== 'toggle-btn') return;
-  const panel = document.getElementById('panel');
-  panel.classList.toggle('collapsed');
-  document.getElementById('toggle-btn').textContent =
-    panel.classList.contains('collapsed') ? '+' : '−';
-};
+function setPanelCollapsed(collapsed) {
+  document.getElementById('panel').classList.toggle('collapsed', collapsed);
+  document.getElementById('toggle-btn').textContent = collapsed ? '+' : '−';
+}
+document.getElementById('panel-header').onclick = () =>
+  setPanelCollapsed(!document.getElementById('panel').classList.contains('collapsed'));
+// On a phone the panel is a bottom sheet; start it folded so the map is visible
+if (matchMedia('(max-width: 600px)').matches) setPanelCollapsed(true);
 
 // Clear hover on map click
 map.on('click', clearHoverStatus);
@@ -2414,7 +2448,7 @@ if ('serviceWorker' in navigator) {
         pane: 'markerPane'
       }).addTo(map);
       const popupEl = document.createElement('div');
-      popupEl.style.cssText = 'font-size:11px;max-width:190px';
+      popupEl.className = 'action-popup';
       popupEl.appendChild(Object.assign(document.createElement('div'), { textContent: 'Your location' }));
       popupEl.appendChild(radiusRow(() => locationMarker.getLatLng(), 'user'));
       popupEl.appendChild(reachRow(() => locationMarker.getLatLng(), 'user'));
