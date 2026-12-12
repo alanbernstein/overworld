@@ -61,7 +61,8 @@ File Manager's Extract.
 There is no `_files.json` to maintain: `_files.php` lists the folder whenever
 the app asks. Layer sets go in `overworld-data/layers/` and are loaded
 automatically, so a new region is just its folder plus `layers/<region>.json`,
-with no config change or deploy. Edit layer sets in the local synced data
+with no config change or deploy. Tracks are simpler still: upload a GPX (or KML/GeoJSON) file into
+`overworld-data/<region>/tracks/` and it appears as a layer named after the file. Edit layer sets in the local synced data
 folder and upload them, rather than editing the server copy. Layers whose files aren't uploaded are hidden
 (`hide_unavailable` in the server's `config.json`).
 

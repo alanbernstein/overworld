@@ -664,7 +664,37 @@ function applyCartoKey() {
 function resolveDataFile(path) {
   const hit = DATA_ROOTS.find(r => r.files && r.files.has(path))
            || DATA_ROOTS.find(r => r.files === null);
-  return hit ? hit.url + path : null;
+  // encode each path segment: file names may hold spaces, #, ? or %
+  return hit ? hit.url + path.split('/').map(encodeURIComponent).join('/') : null;
+}
+
+// Tracks: any GPX/KML/KMZ/GeoJSON file under <region>/tracks/ in a data root becomes a
+// layer, with no layer-set entry: named after the file, in a "Tracks" category of that
+// region (a subfolder of tracks/ becomes its own category, "Tracks: <subfolder>").
+const TRACK_PATH = /^([^/]+)\/tracks\/(?:(.+)\/)?([^/]+)\.(gpx|kml|kmz|geojson)$/i;
+
+// "kitsap_loop-2026-12-10" -> "Kitsap loop 2026-12-10": _ and - become spaces, except
+// hyphens between digits (dates)
+function trackName(base) {
+  const s = base.replace(/_+/g, ' ').replace(/(?<!\d)-|-(?!\d)/g, ' ').replace(/\s+/g, ' ').trim();
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function trackEntries() {
+  const seen = new Set(), out = [];
+  for (const root of DATA_ROOTS) {
+    if (!root.files) continue;
+    for (const f of root.files) {
+      const m = f.match(TRACK_PATH);
+      if (!m || seen.has(f)) continue;     // first root wins, as for other files
+      seen.add(f);
+      const [, region, sub, base] = m;
+      out.push({ name: trackName(base), file: f, tags: `${region},tracks`,
+                 category: sub ? `Tracks: ${sub}` : 'Tracks',
+                 id: 'track-' + f.toLowerCase().replace(/\.[a-z]+$/, '').replace(/[^a-z0-9]+/g, '-') });
+    }
+  }
+  return out.sort((a, b) => a.file.localeCompare(b.file));
 }
 
 // Top-level display names keyed by data/ subdirectory name
@@ -720,7 +750,7 @@ function parseLayersConfig(rawLayers) {
 
     if (!file || !entry.name) continue;
 
-    const id = entry.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, '');
+    const id = entry.id || entry.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, '');
 
     // Subcategory from tags
     const tags = (entry.tags || '').split(',').map(t => t.trim()).filter(Boolean);
@@ -733,9 +763,9 @@ function parseLayersConfig(rawLayers) {
 
     const subTags = tags.filter(t => t !== topDir);
     const subTag = subTags.find(t => SUB_CATEGORY_NAMES[t]) || subTags[0] || null;
-    const subName = subTag
+    const subName = entry.category || (subTag
       ? (SUB_CATEGORY_NAMES[subTag] || subTag[0].toUpperCase() + subTag.slice(1))
-      : 'Personal';
+      : 'Personal');
 
     if (!organized[topName]) organized[topName] = {};
     if (!organized[topName][subName]) organized[topName][subName] = [];
@@ -1244,7 +1274,7 @@ function updateAllLayerStyles() {
 
   activeVectorLayers.forEach(layerId => {
     const layerData = loadedLayers[layerId];
-    if (!layerData || ['kml', 'kmz', 'gpx'].includes(layerData.config.type)) return;
+    if (!layerData || ['kml', 'kmz'].includes(layerData.config.type)) return;
 
     styleGeoJSONLayer(layerId, layerData);
 
@@ -1274,11 +1304,14 @@ function updateAllSwatches() {
 }
 
 // Load GeoJSON layer
-async function loadGeoJSON(config) {
-  setStatus(`Loading ${config.name}...`);
-  const response = await fetch(config.file);
-  if (!response.ok) throw new Error(`HTTP ${response.status} for ${config.file}`);
-  const data = await response.json();
+// data: already-parsed GeoJSON (e.g. a converted GPX file); fetched from config.file if omitted
+async function loadGeoJSON(config, data = null) {
+  if (!data) {
+    setStatus(`Loading ${config.name}...`);
+    const response = await fetch(config.file);
+    if (!response.ok) throw new Error(`HTTP ${response.status} for ${config.file}`);
+    data = await response.json();
+  }
   const nameKey = pickNameKey(data.features, config.label_by);
 
   const layer = L.geoJSON(data, {
@@ -1349,16 +1382,40 @@ async function loadKML(config) {
 }
 
 // Load GPX layer
+// GPX is converted to GeoJSON and drawn like any GeoJSON layer (colours, hover, popups).
+// Tracks and routes only: waypoints and cue points are dropped. Each line gets its
+// length and, when the file has elevations, the total climb.
 async function loadGPX(config) {
   setStatus(`Loading ${config.name}...`);
-  return new Promise((resolve, reject) => {
-    const layer = omnivore.gpx(config.file);
-    layer.on('ready', () => {
-      setStatus('Ready');
-      resolve({ layer, data: null, config, labels: null });
-    });
-    layer.on('error', (e) => reject(new Error('Failed to parse GPX')));
-  });
+  const response = await fetch(config.file);
+  if (!response.ok) throw new Error(`HTTP ${response.status} for ${config.file}`);
+  const gpx = omnivore.gpx.parse(await response.text()).toGeoJSON();
+  const lineFeats = (gpx.features || []).filter(f => f.geometry && /LineString$/.test(f.geometry.type));
+  const features = [];
+  for (const f of lineFeats) {
+    const g = f.geometry;
+    const lines = g.type === 'LineString' ? [g.coordinates] : g.coordinates;
+    let meters = 0, climb = 0, hasEle = false;
+    for (const line of lines) {
+      for (let i = 1; i < line.length; i++) {
+        meters += L.latLng(line[i - 1][1], line[i - 1][0]).distanceTo(L.latLng(line[i][1], line[i][0]));
+        const [a, b] = [line[i - 1][2], line[i][2]];
+        if (a != null && b != null) { hasEle = true; if (b > a) climb += b - a; }
+      }
+    }
+    const p = f.properties || {};
+    // titled by the layer (for tracks, the file name), which is usually better than the
+    // name inside the file ("Morning Ride"); a multi-track file keeps each track's own name
+    const props = { name: (lineFeats.length > 1 && p.name) || config.name };
+    if (p.desc) props.description = p.desc;
+    if (p.time) props.date = String(p.time).slice(0, 10);
+    props.length = formatDistance(meters);
+    // raw point-to-point climb overstates GPS noise a little; fine for a rough figure
+    if (hasEle) props.climb = `${Math.round(climb * 3.28084).toLocaleString()} ft`;
+    features.push({ type: 'Feature', properties: props, geometry: g });
+  }
+  if (!features.length) throw new Error('No tracks or routes in GPX file');
+  return loadGeoJSON(config, { type: 'FeatureCollection', features });
 }
 
 // Load KMZ layer (zipped KML)
@@ -2381,7 +2438,9 @@ async function init() {
       if (!set) console.warn(`Layer set not found: ${url}`);
       return set || [];
     }));
-    const rawLayers = sets.flat();
+    // layer-set entries first, so a track file a set already names keeps that entry
+    const listed = new Set(sets.flat().map(e => e.file || e.file_gpx || e.file_kml || e.file_kmz || e.file_geojson));
+    const rawLayers = [...sets.flat(), ...trackEntries().filter(t => !listed.has(t.file))];
 
     LAYERS = parseLayersConfig(rawLayers);
     buildPanel();

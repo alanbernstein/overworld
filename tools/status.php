@@ -31,6 +31,8 @@
 const FILE_KEYS = ['tile_url', 'file_geojson', 'file_kml', 'file_csv', 'file_gpx',
                    'file_kmz', 'file_tif', 'file_geotiff', 'file'];
 const BY_EXT = ['geojson', 'kml', 'kmz', 'gpx', 'csv', 'tif', 'tiff'];
+// Must match TRACK_PATH in index.html: files here become layers with no layer-set entry
+const TRACK_PATH = '#^([^/]+)/tracks/(?:(.+)/)?([^/]+)\.(gpx|kml|kmz|geojson)$#i';
 
 // ---------------------------------------------------------------- gathering
 
@@ -152,7 +154,7 @@ function sort_rows(&$rows, $keys) {
 // $roots: [['label', 'dir']] in search order. $sets: [['label', 'path']] explicit layer sets.
 function check($roots, $sets, $notes) {
     $r = ['roots' => [], 'sets' => [], 'matched' => [], 'missing' => [],
-          'unused' => [], 'ignored' => [], 'remote' => [], 'errors' => [], 'warnings' => [], 'info' => $notes];
+          'unused' => [], 'tracks' => [], 'ignored' => [], 'remote' => [], 'errors' => [], 'warnings' => [], 'info' => $notes];
 
     // which roots hold each logical path, in search order, and each copy's size
     $where = [];
@@ -257,6 +259,15 @@ function check($roots, $sets, $notes) {
         }
     }
 
+    // track files: layers of their own unless a layer set already names them
+    foreach ($where as $f => $idx) {
+        if (isset($used[$f]) || !preg_match(TRACK_PATH, $f, $m)) continue;
+        $used[$f] = true;
+        $r['tracks'][] = ['file' => $f, 'size' => size_cell($sizes[$idx[0]][$f]),
+                          'root' => $roots[$idx[0]]['label'],
+                          'category' => $m[2] !== '' ? "{$m[1]} / Tracks: {$m[2]}" : "{$m[1]} / Tracks"];
+    }
+
     foreach ($where as $f => $idx) {
         if (isset($used[$f]) || isset($setPaths[$f])) continue;
         $labels = [];
@@ -295,6 +306,9 @@ function report($r, $problems) {
     if (!$problems) {
         $info[] = ['Files used by layers', ['file' => 'file', 'size' => 'size', 'root' => 'from root'] + $layer
                    + ['other' => 'other', 'note' => 'note'], $r['matched'], ''];
+        $info[] = ['Tracks (found automatically in <region>/tracks/)',
+                   ['file' => 'file', 'size' => 'size', 'root' => 'from root', 'category' => 'shown in'],
+                   $r['tracks'], 'each file is a layer named after the file; no layer-set entry needed'];
         $info[] = ['Tile layers (remote, not checked)', $layer + ['url' => 'url', 'other' => 'other'], $r['remote'], ''];
     }
     return [
@@ -313,7 +327,7 @@ function report($r, $problems) {
 function counts($r) {
     return ['error' => count($r['errors']) + count($r['missing']) + count($r['ignored']),
             'warning' => count($r['warnings']),
-            'ok' => count($r['matched']) + count($r['remote'])];
+            'ok' => count($r['matched']) + count($r['remote']) + count($r['tracks'])];
 }
 
 function summary($r) {
